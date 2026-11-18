@@ -1146,11 +1146,11 @@
         <div class="dc-status" id="dc_status"></div>
 
         <div dir="rtl" class="dc-rtl">
-          <div class="sec-label">بيانات المتطوع</div>
+          <div class="sec-label">بيانات المتبرع</div>
           <div class="row row-3">
             <div class="fg"><label class="fl">Donation Number</label>
               <input class="fi" type="text" id="dc_donation_number" dir="ltr" maxlength="50"/></div>
-            <div class="fg"><label class="fl">نوعية التطوع</label>
+            <div class="fg"><label class="fl">نوعية التبرع</label>
               <div class="check-row">
                 <label class="chk"><input type="radio" name="dc_donation_type" value="blood" onchange="dcRefresh()"> وحدة دم</label>
                 <label class="chk"><input type="radio" name="dc_donation_type" value="platelet" onchange="dcRefresh()"> بلاكيت</label>
@@ -1162,7 +1162,7 @@
               </div></div>
           </div>
           <div class="row row-3">
-            <div class="fg"><label class="fl">إسم المتطوع<span class="req-star">*</span></label>
+            <div class="fg"><label class="fl">إسم المتبرع<span class="req-star">*</span></label>
               <input class="fi" type="text" id="dc_donor_name" maxlength="255"/></div>
             <div class="fg"><label class="fl">تاريخ الولادة</label>
               <input class="fi" type="date" id="dc_dob"/></div>
@@ -1368,6 +1368,17 @@
           <button class="btn-save d" id="dc_saveBtn" onclick="saveDonorCard()">💾 Save Card</button>
         </div>
       </div>
+    </div>
+
+    <!-- Donors by patient -->
+    <div style="max-width:980px;margin:0 auto 24px">
+      <div class="history-head">
+        <div class="history-title" style="font-size:16px">Donors by Patient · <span dir="rtl">التبرع لصالح المريض</span></div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="fi" type="search" id="dcPatientSearch" dir="auto" placeholder="Patient name… / إسم المريض" style="width:230px" oninput="dcPatientSearchChanged()"/>
+        </div>
+      </div>
+      <div id="dcPatientResults"></div>
     </div>
 
     <!-- History -->

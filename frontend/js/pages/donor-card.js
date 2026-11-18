@@ -246,7 +246,7 @@ async function saveDonorCard() {
   if (!dcMeta) return;
   const d = collectDonorFields();
   if (!d.donor_name) {
-    showToast('Donor Card', 'إسم المتطوع (donor name) is required.');
+    showToast('Donor Card', 'إسم المتبرع (donor name) is required.');
     document.getElementById('dc_donor_name').focus();
     return;
   }
@@ -262,6 +262,7 @@ async function saveDonorCard() {
     showToast('Donor Card', currentDonorId ? 'Card updated.' : 'Card saved.');
     clearDonorForm();
     loadDonorHistory();
+    loadDonorsByPatient();
   } catch { showToast('Donor Card', 'Server error.'); }
   finally  { btn.disabled = false; }
 }
@@ -319,6 +320,60 @@ async function loadDonorHistory() {
   } catch { grid.innerHTML = '<div class="empty-msg"><div class="empty-text">Could not load donor cards.</div></div>'; }
 }
 
+// ── Donors by patient (التبرع لصالح المريض) ──────────────────
+let dcPatientTimer = null;
+function dcPatientSearchChanged() {
+  clearTimeout(dcPatientTimer);
+  dcPatientTimer = setTimeout(loadDonorsByPatient, 300);
+}
+
+async function loadDonorsByPatient() {
+  const box = document.getElementById('dcPatientResults');
+  if (!box) return;
+  const q = (document.getElementById('dcPatientSearch').value || '').trim();
+  if (!q) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="empty-msg"><div class="empty-icon">⏳</div><div class="empty-text">Searching…</div></div>';
+  try {
+    const res = await apiFetch(`${API}/donor-card/by-patient?q=${encodeURIComponent(q)}`);
+    if (!res) return;
+    const patients = await res.json();
+    if (!res.ok) throw new Error();
+    if (!patients.length) {
+      box.innerHTML = '<div class="empty-msg"><div class="empty-icon">🧑‍⚕️</div><div class="empty-text">No donations found for this patient.</div></div>';
+      return;
+    }
+    const typeLabel = { blood: 'وحدة دم', platelet: 'بلاكيت' };
+    const outcome = {
+      accepted:      '<span class="ext-badge dc-badge-ok">Accepted</span>',
+      temp_deferred: '<span class="ext-badge dc-badge-defer">Temp. deferred</span>',
+      perm_deferred: '<span class="ext-badge dc-badge-flag">Perm. deferred</span>',
+    };
+    box.innerHTML = patients.map(p => `
+      <div class="dash-panel" style="margin-bottom:14px">
+        <div class="dash-panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <span dir="auto">🧑‍⚕️ ${dcEsc(p.patient_name)}</span>
+          <span><strong style="font-size:18px">${p.donor_count}</strong> donor${p.donor_count === 1 ? '' : 's'}
+            ${p.donation_count !== p.donor_count ? `<span class="dcd-reason-meta">· ${p.donation_count} donations</span>` : ''}</span>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="dash-table">
+            <thead><tr><th>Donor · إسم المتبرع</th><th>Relationship · صلة القرابة</th><th>Type / Group</th><th>Donation #</th><th>Phone</th><th>Status</th><th>Date</th><th></th></tr></thead>
+            <tbody>${p.donations.map(d => `<tr>
+              <td dir="auto">${dcEsc(d.donor_name || '—')}</td>
+              <td dir="auto">${dcEsc(d.relationship || '—')}</td>
+              <td>${dcEsc(typeLabel[d.donation_type] || '—')}${d.group ? ' · <strong>' + dcEsc(d.group) + '</strong>' : ''}</td>
+              <td>${dcEsc(d.donation_number || '—')}</td>
+              <td>${dcEsc(d.phone || '—')}</td>
+              <td>${outcome[d.eligibility] || '<span class="dcd-reason-meta">—</span>'}</td>
+              <td style="white-space:nowrap">${dcEsc((d.created_at || '').slice(0, 10))}</td>
+              <td><button class="ext-act-btn primary" onclick="editDonorCard(${d.donor_card_id})">✏️ Open</button></td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </div>
+      </div>`).join('');
+  } catch { box.innerHTML = '<div class="empty-msg"><div class="empty-text">Could not search donations by patient.</div></div>'; }
+}
+
 async function fetchDonorCard(id) {
   const res = await apiFetch(`${API}/donor-card/${id}`);
   if (!res) return null;
@@ -344,6 +399,7 @@ async function deleteDonorCard(id) {
     showToast('Donor Card', 'Card deleted.');
     if (currentDonorId === id) clearDonorForm();
     loadDonorHistory();
+    loadDonorsByPatient();
   } else { const d = await res.json(); showToast('Donor Card', d.error || 'Delete failed.'); }
 }
 

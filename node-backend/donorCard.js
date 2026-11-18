@@ -317,6 +317,15 @@ function buildStats(rows, days) {
 }
 
 // ════════════════════════════════════════════════════════════════
+// Loose name key for matching: lowercase, no Arabic diacritics/tatweel,
+// unified alef/teh marbuta/yeh forms, collapsed spaces.
+function normName(s) {
+  return String(s == null ? '' : s).toLowerCase()
+    .replace(/[ً-ْـ]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ').trim();
+}
+
 // DB migration — called from initDB() in server.js
 // ════════════════════════════════════════════════════════════════
 async function ensureDonorCardTable(pool) {
@@ -444,6 +453,51 @@ function registerDonorCardRoutes(app, ctx) {
       res.json(buildStats(result.recordset, days));
     } catch (err) {
       console.error('Donor card stats error:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Donors grouped by the patient they donated for (التبرع لصالح المريض).
+  // Matching is done here rather than in SQL so Arabic spelling variants
+  // (أ/إ/آ/ا, ة/ه, ى/ي, diacritics, extra spaces) still find the patient.
+  // Must stay above /donor-card/:id or "by-patient" is read as an id.
+  app.get('/donor-card/by-patient', requireAdmin, async (req, res) => {
+    if (!isDbReady()) return res.status(503).json({ error: 'Database not connected.' });
+    const q = normName(req.query.q);
+    if (!q) return res.json([]);
+    try {
+      const pool = await ctx.getPool();
+      const result = await pool.request().query(`
+        SELECT donor_card_id, donation_number, donation_type, donor_name, donor_number,
+               blood_group, rh, phone, patient_name, data_json,
+               CONVERT(VARCHAR(19), created_at, 120) AS created_at
+        FROM DonorCards
+        WHERE patient_name IS NOT NULL AND LTRIM(RTRIM(patient_name)) <> ''
+        ORDER BY donor_card_id DESC`);
+      const patients = new Map();
+      for (const r of result.recordset) {
+        const key = normName(r.patient_name);
+        if (!key.includes(q)) continue;
+        let data = {};
+        try { data = JSON.parse(r.data_json); } catch (e) { /* columns only */ }
+        let p = patients.get(key);
+        if (!p) patients.set(key, p = { patient_name: r.patient_name.trim(), donors: new Set(), donations: [] });
+        p.donors.add(normName(r.donor_number) || normName(r.donor_name));
+        p.donations.push({
+          donor_card_id: r.donor_card_id, donor_name: r.donor_name, donor_number: r.donor_number,
+          donation_number: r.donation_number, donation_type: r.donation_type,
+          group: [r.blood_group, r.rh].filter(Boolean).join(' '), phone: r.phone,
+          relationship: data.relationship || '', eligibility: data.eligibility || '',
+          created_at: r.created_at,
+        });
+      }
+      res.json([...patients.values()]
+        .map(p => ({ patient_name: p.patient_name, donor_count: p.donors.size,
+                     donation_count: p.donations.length, donations: p.donations }))
+        .sort((a, b) => b.donation_count - a.donation_count)
+        .slice(0, 20));
+    } catch (err) {
+      console.error('Donor card by-patient error:', err.message);
       res.status(500).json({ error: err.message });
     }
   });
@@ -710,8 +764,8 @@ function generateDonorCardPdf(d) {
     // ── Donor details (two RTL label/value columns) ─────────────
     const colW = W / 2;
     const info = [
-      [['نوعية التطوع', AR[d.donation_type] || ''], ['Group / Rho', bloodGroupStr(d)]],
-      [['إسم المتطوع', d.donor_name], ['تاريخ الولادة', dateStr(d.dob)]],
+      [['نوعية التبرع', AR[d.donation_type] || ''], ['Group / Rho', bloodGroupStr(d)]],
+      [['إسم المتبرع', d.donor_name], ['تاريخ الولادة', dateStr(d.dob)]],
       [['الجنس', AR[d.gender] || ''], ['رقم المتبرع', d.donor_number]],
       [['الجنسية', d.nationality], ['رقم الهوية', d.id_number]],
       [['العنوان', d.address], ['تلفون', d.phone]],
@@ -984,8 +1038,8 @@ async function generateDonorCardDocx(d) {
 
   // Donor details
   const info = [
-    [['نوعية التطوع', AR[d.donation_type]], ['Group / Rho', bloodGroupStr(d)]],
-    [['إسم المتطوع', d.donor_name], ['تاريخ الولادة', dateStr(d.dob), true]],
+    [['نوعية التبرع', AR[d.donation_type]], ['Group / Rho', bloodGroupStr(d)]],
+    [['إسم المتبرع', d.donor_name], ['تاريخ الولادة', dateStr(d.dob), true]],
     [['الجنس', AR[d.gender]], ['رقم المتبرع', d.donor_number, true]],
     [['الجنسية', d.nationality], ['رقم الهوية', d.id_number, true]],
     [['العنوان', d.address], ['تلفون', d.phone, true]],
