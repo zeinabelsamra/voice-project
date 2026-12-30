@@ -835,7 +835,59 @@ function parseWithRules(transcript, formType) {
   if (/life[\s-]+sav/i.test(t)) {
     if (isDelivery) result.life_saving_d = true; else result.life_saving_t = true;
   }
+  // ── BLOOD BANK SECTION (transfusion only) ──
+  const bankIdx = tGeneral.search(/blood\s+bank/);
+  if (!isDelivery && bankIdx !== -1) {
+    const bank = tGeneral.slice(bankIdx);
 
+    const bankDate = extractDate(bank);
+    if (bankDate) result.bank_date = bankDate;
+    const bankTime = extractTime(bank);
+    if (bankTime) result.bank_time = bankTime;
+
+    const ROWS = {
+      fpc: 'packed\\s+cells?',
+      ffp: 'f\\.?f\\.?p\\.?',
+      plt: 'platelets?',
+      irr: 'irradiated(?:\\s+rbc)?',
+    };
+    for (const [key, name] of Object.entries(ROWS)) {
+      const hit = bank.match(new RegExp(
+        name + '[\\s,]*(?:unit[\\s,]*(?:number)?[\\s,]*)?((?:\\d[\\s,\\-]*){7})'
+      ));
+      if (hit) result[`bank_unit_${key}`] = hit[1].replace(/\D/g, '');
+    }
+  }
+    // ── EXTRA DELIVERY FIELDS ──
+  if (isDelivery) {
+    const integ = tGeneral.match(/integrity[,\s]+(?:is[,\s]+)?(yes|no)\b/);
+    if (integ) result.d_integrity = integ[1];
+
+    const safety = tGeneral.match(/safety\s+card[,\s]+(?:is[,\s]+)?(yes|no)\b/);
+    if (safety) result.d_safety = safety[1];
+
+    const irr = tGeneral.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})[,\s]+(?:units?[,\s]+(?:of\s+)?)?irradiated/);
+    if (irr) result.d_irr_count = WORD_NUM[irr[1]] || parseInt(irr[1]);
+
+    const nuIdx = tGeneral.search(/nurse\s+unit/);
+    if (nuIdx !== -1) {
+      const nu = tGeneral.slice(nuIdx);
+      const nuRaw = rawGeneral.slice(nuIdx);
+      const person = re => {
+        const hit = nuRaw.match(re);
+        const n = hit && stopAtKeyword(hit[1].replace(/,\s*/g, ' ').trim());
+        return n ? titleCase(n) : null;
+      };
+      const by = person(/received\s+by[,\s]+([a-z][a-z\s\-',]{1,50})/i);
+      if (by) result.nu_received_by = by;
+      const name = person(/nurse\s+name[,\s]+([a-z][a-z\s\-',]{1,50})/i);
+      if (name) result.nu_name = name;
+      const date = extractDate(nu);
+      if (date) result.nu_date = date;
+      const time = extractTime(nu);
+      if (time) result.nu_time = time;
+    }
+  }
   return result;
 }
 

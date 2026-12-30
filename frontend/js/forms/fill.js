@@ -32,6 +32,63 @@ function updateVerifyCount(prefix) {
 }
 
 function fillFields(fields, targetForm) {
+
+
+    // ── Blood bank section (transfusion) ──
+  if (targetForm !== 'delivery') {
+    let filled = 0;
+
+    [['bank_date', 't_bb_date'], ['bank_time', 't_bb_time']].forEach(([key, id]) => {
+      const el = document.getElementById(id);
+      if (!fields[key] || !el) return;
+      el.value = fields[key];
+      filled++;
+      showToast(key.replace('_', ' '), fields[key]);
+    });
+
+    ['fpc', 'ffp', 'plt', 'irr'].forEach(key => {
+      const unit = fields[`bank_unit_${key}`];
+      const row = tUnitComponents.find(c => c.key === key);
+      if (!unit || !row) return;
+      row.unit_no = unit;
+      filled++;
+      showToast(T_COMP_FIXED[key] + ' unit', unit);
+    });
+
+    renderTUnitCompTable();
+    tCount += filled;
+    document.getElementById('t_count').textContent = tCount;
+  }
+
+    // ── Extra delivery fields ──
+  if (targetForm !== 'transfusion') {
+    let added = 0;
+
+    [['nu_received_by', 'd_nurse_received_by'], ['nu_name', 'd_nurse_name'],
+     ['nu_date', 'd_nurse_date'], ['nu_time', 'd_nurse_time']].forEach(([key, id]) => {
+      const el = document.getElementById(id);
+      if (!fields[key] || !el) return;
+      el.value = fields[key];
+      added++;
+    });
+
+    [['d_integrity', 'd_integ'], ['d_safety', 'd_safety']].forEach(([key, group]) => {
+      const radio = document.querySelector(`input[name="${group}"][value="${fields[key]}"]`);
+      if (!radio) return;
+      radio.checked = true;
+      added++;
+    });
+
+    const irrRow = dComponents.find(c => c.key === 'irr');
+    if (fields.d_irr_count && irrRow) {
+      irrRow.units = String(fields.d_irr_count);
+      renderDCompTable();
+      added++;
+    }
+
+    dCount += added;
+    document.getElementById('d_count').textContent = dCount;
+  }
   for (const [key, value] of Object.entries(fields)) {
     const map = FIELD_MAP[key];
     if (!map) continue;
