@@ -32,9 +32,7 @@ function updateVerifyCount(prefix) {
 }
 
 function fillFields(fields, targetForm) {
-
-
-    // ── Blood bank section (transfusion) ──
+  // ── Blood bank section (transfusion) ──
   if (targetForm !== 'delivery') {
     let filled = 0;
 
@@ -60,7 +58,7 @@ function fillFields(fields, targetForm) {
     document.getElementById('t_count').textContent = tCount;
   }
 
-    // ── Extra delivery fields ──
+  // ── Extra delivery fields ──
   if (targetForm !== 'transfusion') {
     let added = 0;
 
@@ -89,6 +87,7 @@ function fillFields(fields, targetForm) {
     dCount += added;
     document.getElementById('d_count').textContent = dCount;
   }
+
   for (const [key, value] of Object.entries(fields)) {
     const map = FIELD_MAP[key];
     if (!map) continue;
@@ -106,6 +105,9 @@ function fillFields(fields, targetForm) {
       if (radio) radio.checked = true;
     } else {
       el.value = String(value);
+      // keeps the value when a table redraws, and runs the expiry warning
+      el.dispatchEvent(new Event('input',  { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
       el.classList.remove('voice-hit');
       void el.offsetWidth;
       el.classList.add('voice-hit');
@@ -120,6 +122,26 @@ function fillFields(fields, targetForm) {
     else                            { dCount++; document.getElementById('d_count').textContent = dCount; }
 
     showToast(label, String(value));
+  }
+
+  // ── Irradiated RBC request and previous date (transfusion) ──
+  if (targetForm !== 'delivery') {
+    [['irr_count', 't_irr_units', 'units'], ['irr_type', 't_irr_type', 'type']].forEach(([key, id, prop]) => {
+      const el = document.getElementById(id);
+      if (!fields[key] || !el) return;
+      el.value = String(fields[key]);
+      syncTComp(tComponents.findIndex(c => c.key === 'irr'), prop, el.value);
+    });
+    const place = document.getElementById('t_prev_place');
+    if (fields.prev_date && place)
+      place.value = [fields.prev_date, fields.prev_transfusion_place].filter(Boolean).join(', ');
+  }
+
+  // ── Label checkboxes (delivery) ──
+  if (targetForm !== 'transfusion') {
+    ['d_similar_names', 'd_isolation', 'd_risk_fall', 'd_allergy_label'].forEach(id => {
+      if (fields[id]) document.getElementById(id).checked = true;
+    });
   }
 }
 

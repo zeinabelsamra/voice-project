@@ -1,4 +1,4 @@
-// node-backend/voiceParser.js — Rule-based field extractor v9
+// node-backend/voiceParser.js — Rule-based field extractor v10
 
 function titleCase(s) {
   return s.trim().split(/\s+/).map(word =>
@@ -6,6 +6,11 @@ function titleCase(s) {
       part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()
     ).join('-')
   ).join(' ');
+}
+
+// Local calendar date as YYYY-MM-DD (toISOString would give the UTC date)
+function localISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 // ── STOP WORDS (not part of a name) ─────────────────────────────
@@ -75,8 +80,7 @@ function extractAllUnitNums(t) {
 
     // 3. Whisper often mis-punctuates one dictated 7-digit number into
     // uneven hyphen/comma groups ("33-12-0-45" for "3312045"). Only accept
-    // it if stripping separators leaves exactly 7 digits — that keeps this
-    // from swallowing an unrelated number that happens to follow.
+    // it if stripping separators leaves exactly 7 digits.
     const gm = after.match(/^([\d][\d,\-\s]{4,14}\d)\b/);
     if (gm) {
       const stripped = gm[1].replace(/[,\-\s]/g, '');
@@ -93,14 +97,11 @@ function extractTime(text) {
   const MIN = { thirty:30,fifteen:15,fortyfive:45,forty:40,twentyfive:25,twenty:20,ten:10 };
 
   const t = text.toLowerCase()
-    .replace(/\b(\d{1,2})(am|pm)\b/g, '$1 $2')  // "3am"→"3 am", "3pm"→"3 pm"
+    .replace(/\b(\d{1,2})(am|pm)\b/g, '$1 $2')  // "3am"→"3 am"
     .replace(/\bp\.?\s*m\.?\b/g, 'pm')
     .replace(/\ba\.?\s*m\.?\b/g, 'am')
     .replace(/\bo'?clock\b/g, '')
-    // Whisper repeatedly mishears "4:30 pm" as "for 30 pm" (drops the "4:",
-    // hears "for" instead). "for <number> am/pm" is a distinctive enough
-    // shape — nobody says that and means anything else — to safely recover
-    // as hour 4.
+    // Whisper mishears "4:30 pm" as "for 30 pm"
     .replace(/\bfor\s+(\d{1,2})\s+(am|pm)\b/g, '4 $1 $2');
 
   function applyPeriod(h, p) {
@@ -116,16 +117,11 @@ function extractTime(text) {
     const period = ap[1];
     const before = t.slice(0, ap.index).trimEnd();
 
-    // "3:30 pm" — a real hour is 1-12; anything else is Whisper garbage
-    // (e.g. it dropped the "4:" in "4:30 pm" and left a bare "30"), so skip
-    // it rather than silently building an invalid time like "42:00".
+    // "3:30 pm"
     let nm = before.match(/\b(\d{1,2})[:\.](\d{2})[,\s]*$/);
     if (nm && parseInt(nm[1]) >= 1 && parseInt(nm[1]) <= 12) return String(applyPeriod(parseInt(nm[1]), period)).padStart(2,'0') + ':' + nm[2];
 
-    // "9 15 am" — Whisper sometimes drops the colon in "9:15 am" and just
-    // leaves the hour and minute space-separated. Must check this before the
-    // bare-single-number fallback below, or that fallback grabs only the "15"
-    // and misreads it as the hour.
+    // "9 15 am"
     nm = before.match(/\b(\d{1,2})\s+(\d{2})[,\s]*$/);
     if (nm && parseInt(nm[1]) >= 1 && parseInt(nm[1]) <= 12 && parseInt(nm[2]) <= 59) {
       return String(applyPeriod(parseInt(nm[1]), period)).padStart(2,'0') + ':' + nm[2];
@@ -157,7 +153,7 @@ function extractTime(text) {
     return String(h).padStart(2,'0') + ':' + String(MIN[mw]||0).padStart(2,'0');
   }
 
-  // "hour 3 pm" already caught above; handle "hour three" / "at three" with no am/pm
+  // "hour three" / "at three" with no am/pm
   m = t.match(/(?:at|hour|time\s*(?:is)?)[,\s]+(\d{1,2})\b/i)
     || t.match(/(?:at|hour|time\s*(?:is)?)[,\s]+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i);
   if (m) {
@@ -179,32 +175,30 @@ function extractTime(text) {
 function extractDate(text) {
   const t = text.toLowerCase();
   const today = new Date();
-  if (/\b(today|day\s+to\s+day)\b/.test(t)) return today.toISOString().split('T')[0];
+  if (/\b(today|day\s+to\s+day)\b/.test(t)) return localISO(today);
   if (/\byesterday\b/.test(t)) {
     const d = new Date(today); d.setDate(d.getDate() - 1);
-    return d.toISOString().split('T')[0];
+    return localISO(d);
   }
   let m = t.match(/\b(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})\b/);
   if (m) return `${m[3]}-${String(m[2]).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;
   const MON = { january:'01',february:'02',march:'03',april:'04',may:'05',june:'06',
     july:'07',august:'08',september:'09',october:'10',november:'11',december:'12' };
-  m = t.match(/\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\b/i);
-  if (m) return `${today.getFullYear()}-${MON[m[2].toLowerCase()]}-${String(m[1]).padStart(2,'0')}`;
-  m = t.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})\b/i);
-  if (m) return `${today.getFullYear()}-${MON[m[1].toLowerCase()]}-${String(m[2]).padStart(2,'0')}`;
+  const names = Object.keys(MON).join('|');
+  m = t.match(new RegExp(`\\b(\\d{1,2})\\s+(${names})\\b(?:[\\s,]+(20\\d\\d))?`));
+  if (m) return `${m[3] || today.getFullYear()}-${MON[m[2]]}-${m[1].padStart(2,'0')}`;
+  m = t.match(new RegExp(`\\b(${names})\\s+(\\d{1,2})\\b(?:[\\s,]+(20\\d\\d))?`));
+  if (m) return `${m[3] || today.getFullYear()}-${MON[m[1]]}-${m[2].padStart(2,'0')}`;
   return null;
 }
 
 // ════════════════════════════════════════════════════════════════
 // PATIENT NAME EXTRACTOR — v9
-// Handles Whisper period-separated transcripts like:
-// "Patient name, Zainab Al-Samra, file number..."
 // ════════════════════════════════════════════════════════════════
 function extractPatientName(raw) {
   let m;
 
   // ── Priority 1: "patient name [,]? Name" ────────────────────────
-  // Allow commas inside the name (Whisper pauses between name parts become commas after normalization)
   m = raw.match(/patient\s+name[,\s]+(?:is\s+)?([A-Za-z][A-Za-z\s\-\',]{1,50})/i);
   if (m) { const n = stopAtKeyword(m[1].replace(/,\s*/g, ' ').replace(/\s+/g, ' ').trim()); if (n && n.trim().length >= 2) return titleCase(n); }
 
@@ -225,7 +219,6 @@ function extractPatientName(raw) {
   if (m) { const n = stopAtKeyword(m[1]); if (n && n.trim().length >= 2) return titleCase(n); }
 
   // ── Priority 6: comma-separated segment fallback ─────────────────
-  // "Delivery, Zainab Al-Samra, file number..."
   const segments = raw.split(/,\s*/);
   for (const seg of segments.slice(0, 5)) {
     const s = seg.trim()
@@ -246,8 +239,7 @@ function extractPatientName(raw) {
 }
 
 // ════════════════════════════════════════════════════════════════
-// BLOOD GROUP EXTRACTOR — handles split transcripts
-// e.g. "3467A. Positive." → Whisper split "AB positive" across segments
+// BLOOD GROUP EXTRACTOR
 // ════════════════════════════════════════════════════════════════
 function extractBloodGroup(t) {
   // Standard: "A positive", "AB negative", "O pos"
@@ -266,13 +258,10 @@ function extractBloodGroup(t) {
     return { bg, rh };
   }
 
-  // ── FIX: "Positive" or "Negative" alone after a file number with trailing letter ──
-  // e.g. "file number 3467A, Positive" — the A was the blood group, got swallowed
-  // Look for file number ending in blood group letter + standalone positive/negative
+  // File number ending in blood group letter + standalone positive/negative
   m = t.match(/(?:file|record|id)[^,]*,?\s*(\d+)(a|b|o|ab)\s*,?\s*(positive|negative|pos|neg)/i);
   if (m) return { bg: m[2].toUpperCase(), rh: /pos/i.test(m[3]) ? 'Pos' : 'Neg', fileNumClean: m[1] };
 
-  // Standalone "positive"/"negative" after a comma — look backwards for blood group
   // "AB, Positive" or "3467, AB, Positive"
   m = t.match(/\b(a|b|ab|o)\b[^,\d]{0,10},?\s*(positive|negative|pos|neg)\b/i);
   if (m) return { bg: m[1].toUpperCase(), rh: /pos/i.test(m[2]) ? 'Pos' : 'Neg' };
@@ -299,7 +288,6 @@ function extractExtComponents(raw) {
     }
   }
 
-  // Helper to extract unit/blood group/date/notes from a text segment
   function extractCompData(segment) {
     const seg = segment.toLowerCase();
     const comp = { unit_no: '', blood_group: '', expiry_date: '', notes: '' };
@@ -310,12 +298,12 @@ function extractExtComponents(raw) {
     if (unitM) {
       comp.unit_no = unitM[1];
     } else {
-      // 2. Seven single digits separated by commas or spaces ("3, 4, 5, 6, 7, 8, 9")
+      // 2. Seven single digits separated by commas or spaces
       unitM = segment.match(/\b(\d)[,\s]+(\d)[,\s]+(\d)[,\s]+(\d)[,\s]+(\d)[,\s]+(\d)[,\s]+(\d)\b/);
       if (unitM) {
         comp.unit_no = unitM.slice(1, 8).join('');
       } else {
-        // 3. Seven word-digits after "unit number" keyword ("one, two, three, four, five, six, seven")
+        // 3. Seven word-digits after "unit number" keyword
         const uKeyM = seg.match(/unit\s*(?:number|no\.?|#|:)?[,\s]*/i);
         if (uKeyM) {
           const afterKey = seg.slice(uKeyM.index + uKeyM[0].length);
@@ -348,10 +336,9 @@ function extractExtComponents(raw) {
     return results;
   }
 
-  // No component keyword — look for bare 7-digit unit numbers and put them in order
+  // No component keyword — bare 7-digit unit numbers in order
   const bareUnits = [...raw.matchAll(/\bunit\s*(?:number|no\.?|#|:)?\s*:?\s*(\d{7})\b/gi)];
   for (const um of bareUnits) {
-    // Extract data from the text following the unit number (up to next "unit" keyword or end)
     const nextUm = raw.indexOf('unit', um.index + um[0].length);
     const segEnd = nextUm !== -1 ? nextUm : raw.length;
     const segment = raw.slice(um.index, segEnd);
@@ -368,11 +355,9 @@ function extractExtComponents(raw) {
 function parseExtDelivery(raw, t) {
   const result = {};
 
-  // ── Patient name ────────────────────────────────────────────────
   const nameVal = extractPatientName(raw);
   if (nameVal) result.ext_patient_name = nameVal;
 
-  // ── Destination — strip commas (Whisper pauses), stop at field keywords ──
   // "hospital" intentionally NOT a stop word — it's part of the destination name
   const DEST_STOP = /^(today|yesterday|date|time|technician|integrity|test|filtered|ffp|platelet|note|unit|patient)$/i;
   let m = raw.match(/(?:destination|send\s+to|deliver\s+to|going\s+to|transfer\s+to)[,\s]+(?:is[,\s]+)?([A-Za-z][A-Za-z\s\-\',]{2,60})/i)
@@ -386,27 +371,23 @@ function parseExtDelivery(raw, t) {
     if (destWords.length) result.ext_destination = titleCase(destWords.join(' '));
   }
 
-  // ── Date & Time ─────────────────────────────────────────────────
   const dateVal = extractDate(t);
   if (dateVal) result.ext_delivery_date = dateVal;
   const timeVal = extractTime(t);
   console.log('⏰ timeVal:', timeVal, '| searched in:', t.slice(0, 120));
   if (timeVal) result.ext_delivery_hour = timeVal;
 
-  // ── Technician — allow commas between name parts from Whisper pauses ──
   m = raw.match(/technician[,\s]+(?:name[,\s]+)?(?:is[,\s]+)?([A-Za-z][A-Za-z\s\-\',]{1,50})/i);
   if (m) {
     const n = stopAtKeyword(m[1].replace(/,\s*/g, ' ').replace(/\s+/g, ' ').trim());
     if (n && n.trim().length >= 2) result.ext_technician_name = titleCase(n);
   }
 
-  // ── Integrity ────────────────────────────────────────────────────
   if (/integrity[,\s]+(?:is[,\s]+)?(?:yes|ok|okay|good|intact|fine|complete|proper|pass)/i.test(t))
     result.ext_integrity = 'yes';
   else if (/integrity[,\s]+(?:is[,\s]+)?(?:no|bad|fail|failed|damaged|broken|compromised|poor)/i.test(t))
     result.ext_integrity = 'no';
 
-  // ── Test checkboxes ──────────────────────────────────────────────
   const allConfirmed = /all[,\s]+tests?[,\s]+(?:confirmed|negative|ok|clear)/i.test(t)
                     || /tests?[,\s]+all[,\s]+(?:confirmed|negative|ok|clear)/i.test(t)
                     || /all[,\s]+(?:confirmed|negative|results?[,\s]+negative)/i.test(t);
@@ -422,7 +403,6 @@ function parseExtDelivery(raw, t) {
     if (/\bkell\b/i.test(t))                              result.ext_test_kell    = true;
   }
 
-  // ── Component rows ───────────────────────────────────────────────
   const extComps = extractExtComponents(raw);
   if (extComps.length > 0) result.ext_components = extComps;
 
@@ -433,13 +413,11 @@ function parseExtDelivery(raw, t) {
 // MAIN RULE ENGINE
 // ════════════════════════════════════════════════════════════════
 function parseWithRules(transcript, formType) {
-  // ── Normalize periods → commas (Whisper inserts periods on pauses) ──
   const normalized = normalizeTranscript(transcript);
   const t   = normalized.toLowerCase().trim();
   const raw = normalized.trim();
   const result = {};
 
-  // ── Ext Delivery — dedicated fast-path ───────────────────────
   if (formType === 'ext_delivery') return parseExtDelivery(raw, t);
 
   console.log('  → Normalized:', normalized);
@@ -451,11 +429,6 @@ function parseWithRules(transcript, formType) {
   console.log(`  → isDelivery: ${isDelivery} (formType=${formType})`);
 
   // ── LIFE-SAVING SEGMENT SPLIT ──────────────────────────────────
-  // A single recording can mention a regular time/physician AND a
-  // life-saving time/physician ("...Doctor Sarah Haddad... Life saving,
-  // Doctor Karim Aziz, 5pm."). Split the transcript at the "life saving"
-  // keyword so each half is searched independently instead of letting the
-  // first time/doctor found anywhere get stolen by the life-saving branch.
   const lsIdx = t.search(/life[\s-]+sav/i);
   const hasLifeSaving = lsIdx !== -1;
   const tGeneral   = hasLifeSaving ? t.slice(0, lsIdx)   : t;
@@ -477,20 +450,24 @@ function parseWithRules(transcript, formType) {
 
   // ── DATE ────────────────────────────────────────────────────────
   if (isDelivery) {
-    // Delivery date: today/yesterday always maps here even if "expiry" is also in text
+    // today/yesterday always maps here even if "expiry" is also in text
     if (/\b(today|day\s+to\s+day)\b/i.test(t)) {
-      result.delivery_date = new Date().toISOString().split('T')[0];
+      result.delivery_date = localISO(new Date());
     } else if (/\byesterday\b/i.test(t)) {
       const _d = new Date(); _d.setDate(_d.getDate() - 1);
-      result.delivery_date = _d.toISOString().split('T')[0];
+      result.delivery_date = localISO(_d);
     } else {
-      const dateVal = extractDate(t);
+      // leave the expiry phrase out, or it becomes the delivery date too
+      const dateVal = extractDate(t.replace(/expir\w*[,\s]+(?:date[,\s]+)?[a-z0-9]+[,\s]+[a-z0-9]+/, ' '));
       if (dateVal) result.delivery_date = dateVal;
     }
-    // Expiry date: extract from segment immediately after "expiry" keyword
+    // Expiry date: segment immediately after "expiry"
     const expSegM = t.match(/expir\w*[,\s]+(.{3,60})/i);
     if (expSegM) {
-      const expDate = extractDate(expSegM[1]);
+      let expDate = extractDate(expSegM[1]);
+      // no year spoken and over 6 months in the past: means next year
+      if (expDate && !/20\d\d/.test(expSegM[1]) && Date.now() - new Date(expDate) > 180 * 864e5)
+        expDate = (Number(expDate.slice(0, 4)) + 1) + expDate.slice(4);
       if (expDate && expDate !== result.delivery_date) result.expiry_date = expDate;
     }
   } else {
@@ -502,12 +479,11 @@ function parseWithRules(transcript, formType) {
   }
 
   // ── ROOM ────────────────────────────────────────────────────────
-  // Whisper can comma/hyphen-split a room number the same way it does file
-  // numbers and blood units ("210B" → "2, 10B"); tolerate those separators.
   let m = t.match(/\broom[,\s]+([0-9][0-9,\-\s]{0,6}[0-9]?\s*[a-z]?)\b/i)
         || t.match(/\bward[,\s]+([0-9][0-9,\-\s]{0,6}[0-9]?\s*[a-z]?)\b/i)
         || t.match(/\b(icu|itu|er|nicu|picu|ccu)\b/i);
-  if (!m) m = t.match(/\b([0-9]{3,4}[a-z]?)\b/i);
+  // fallback: a bare 3-4 digit number, but never a year
+  if (!m) m = t.match(/\b((?!20\d\d\b)[0-9]{3,4}[a-z]?)\b/i);
   if (m) {
     const room = (m[1] || m[0]).trim().toUpperCase().replace(/[,\-\s]/g, '');
     if (isDelivery) result.d_room = room; else result.room = room;
@@ -520,31 +496,19 @@ function parseWithRules(transcript, formType) {
   }
 
   // ── FILE NUMBER ─────────────────────────────────────────────────
-  // v9 fix: also match numbers with trailing letters (e.g. "3467A")
-  // but strip the trailing letter if it's a blood group (A/B/O/AB)
-  // Whisper sometimes hyphenates, comma-splits, or space-splits a dictated
-  // number ("883521" → "88352, 1" or "117-432"); allow those separators
-  // and strip them back out. (A wrong capture here still gets caught by
-  // the frontend's "needs verification" flag on File Number, so being a
-  // bit more permissive is an acceptable trade — see index.html HIGH_RISK_VOICE_LABELS.)
-  m = t.match(/(?:file|record|id)\s*(?:number|num|#|is)?\s*,?\s*([a-z]?\d[\d,\-\s]{2,12}\d?[a-z]?)/i);
+  // A trailing letter counts only if no other letter follows it, so the
+  // next word ("diagnosis") is never swallowed.
+  m = t.match(/(?:file|record|id)\s*(?:number|num|#|is)?\s*,?\s*([a-z]?\d(?:[\d,\-\s]{0,12}\d)?(?:[a-z](?![a-z]))?)/i);
   if (m) {
     let fn = m[1].replace(/[\-\s,]/g, '').toUpperCase();
-    // If trailing letter is a blood group letter AND followed by positive/negative,
-    // strip it from the file number (it belongs to blood group)
     const trailingBG = fn.match(/^(\d+)(A|B|O)$/);
     if (trailingBG && /positive|negative|pos|neg/i.test(t)) {
-      fn = trailingBG[1]; // strip the blood group letter
+      fn = trailingBG[1];
     }
     if (isDelivery) result.d_file_number = fn; else result.file_number = fn;
   }
 
   // ── BLOOD GROUP + RH ────────────────────────────────────────────
-  // A single recording can mention up to three blood groups (patient's own,
-  // "unit group X", "before delivery X"). Pull "unit group ___" and "before
-  // delivery ___" from their own small windows first and strip those windows
-  // out, so the leftover text is searched for the patient's own blood group
-  // without the other two mentions overwriting it.
   let bgSearchText = t;
 
   const unitGroupM = t.match(/unit\s+group[,\s]+([^,.]{2,30})/i);
@@ -568,7 +532,6 @@ function parseWithRules(transcript, formType) {
   const bgResult = extractBloodGroup(bgSearchText);
   if (bgResult) {
     const { bg, rh, fileNumClean } = bgResult;
-    // If we found a cleaner file number embedded in the blood group detection, use it
     if (fileNumClean && !result.file_number && !result.d_file_number) {
       if (isDelivery) result.d_file_number = fileNumClean;
       else result.file_number = fileNumClean;
@@ -586,7 +549,6 @@ function parseWithRules(transcript, formType) {
   if (!result.rh_factor && !result.d_rh) {
     if      (/\brh\s*(pos|positive|\+)/i.test(t)) { if (isDelivery) result.d_rh='Pos'; else result.rh_factor='Pos'; }
     else if (/\brh\s*(neg|negative|\-)/i.test(t)) { if (isDelivery) result.d_rh='Neg'; else result.rh_factor='Neg'; }
-    // Standalone positive/negative with no blood group letter visible
     else if (/\bpositive\b/i.test(t) && (result.blood_group || result.d_blood_group)) {
       if (isDelivery) result.d_rh = 'Pos'; else result.rh_factor = 'Pos';
     }
@@ -629,67 +591,62 @@ function parseWithRules(transcript, formType) {
 
   // ── BLOOD COMPONENTS (transfusion only) ─────────────────────────
   if (!isDelivery) {
-    // Word-number matches run FIRST so "three filtered packed cells" is caught
-    // before the digit fallback can grab "24" from "24 hours" later in the text.
-    // NOTE: number/units → component keyword allows a comma in between
-    // ([,\s]+ instead of \s+) because Whisper turns a natural pause there
-    // ("One unit. Filtered packed cells.") into a comma after normalization —
-    // without it, the number never links up with its component at all.
-    if (/pack\s+cells?|packed\s+cells?|filtered\s+packed|\bfiltered\b|prc|prbc|fpc|red\s+cells?/i.test(t)) {
-      m = t.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:pack\s+cells?|packed\s+cells?|filtered|prc|fpc|red\s+cells?)/i);
+    // Requested components only: stop before the blood bank section so a
+    // unit number is never read as a unit count.
+    const tComp = tGeneral.split(/blood\s+bank/)[0];
+
+    if (/pack\s+cells?|packed\s+cells?|filtered\s+packed|\bfiltered\b|prc|prbc|fpc|red\s+cells?/i.test(tComp)) {
+      m = tComp.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:pack\s+cells?|packed\s+cells?|filtered|prc|fpc|red\s+cells?)/i);
       if (m) result.fpc_units = WORD_NUM[m[1].toLowerCase()] || 1;
       if (!result.fpc_units) {
-        // digit before keyword, or digit within the same comma-segment after keyword
-        m = t.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:pack|packed|filtered|prc|fpc)/i)
-          || t.match(/(?:pack|packed|filtered|prc|fpc)[^,\d]{0,15}(\d+)/i);
+        m = tComp.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:pack|packed|filtered|prc|fpc)/i)
+          || tComp.match(/(?:pack|packed|filtered|prc|fpc)[^,\d]{0,15}(\d+)/i);
         if (m) result.fpc_units = parseInt(m[1]);
       }
     }
-    if (/\bffp\b|fresh\s+frozen|plasma/i.test(t)) {
-      m = t.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:ffp|plasma|fresh\s+frozen)/i);
+    if (/\bffp\b|fresh\s+frozen|plasma/i.test(tComp)) {
+      m = tComp.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:ffp|plasma|fresh\s+frozen)/i);
       if (m) result.ffp_units = WORD_NUM[m[1].toLowerCase()] || 1;
       if (!result.ffp_units) {
-        m = t.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:ffp|plasma)/i)
-          || t.match(/(?:ffp|plasma)[^,\d]{0,15}(\d+)/i);
+        m = tComp.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:ffp|plasma)/i)
+          || tComp.match(/(?:ffp|plasma)[^,\d]{0,15}(\d+)/i);
         if (m) result.ffp_units = parseInt(m[1]);
       }
     }
-    if (/platelet|plt/i.test(t)) {
-      m = t.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:platelet|plt)/i);
+    if (/platelet|plt/i.test(tComp)) {
+      m = tComp.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:platelet|plt)/i);
       if (m) result.plt_units = WORD_NUM[m[1].toLowerCase()] || 1;
       if (!result.plt_units) {
-        m = t.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:platelet|plt)/i)
-          || t.match(/(?:platelet|plt)[^,\d]{0,15}(\d+)/i);
+        m = tComp.match(/(\d+)[,\s]+(?:units?[,\s]+)?(?:of\s+)?(?:platelet|plt)/i)
+          || tComp.match(/(?:platelet|plt)[^,\d]{0,15}(\d+)/i);
         if (m) result.plt_units = parseInt(m[1]);
       }
     }
-    if (!result.fpc_units && !result.ffp_units && !result.plt_units) {
-      // Last resort: a bare digit+units with no component name
-      m = t.match(/\b(\d{1,2})\s+units?\b/i);
+    const irr = tComp.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})[,\s]+(?:units?[,\s]+(?:of\s+)?)?irradiated/);
+    if (irr) result.irr_count = WORD_NUM[irr[1]] || parseInt(irr[1]);
+
+    if (!result.fpc_units && !result.ffp_units && !result.plt_units && !result.irr_count) {
+      m = tComp.match(/\b(\d{1,2})\s+units?\b/i);
       if (m && parseInt(m[1]) <= 20) result.fpc_units = parseInt(m[1]);
     }
-    // Per-component urgency: find each component's position and read the
-    // urgency keyword from its own segment, not the whole transcript.
+
+    // Per-component urgency, read from each component's own segment
     const COMP_TYPE_DEFS = [
-      // \bfiltered\b catches Whisper mishearing "filtered packed cells" as "filtered patterns" etc.
       { key: 'fpc', re: /\bfiltered\b|pack\s*cells?|packed\s*cells?|prc|prbc|fpc|red\s*cells?/i },
       { key: 'ffp', re: /\bffp\b|fresh\s*frozen|plasma/i },
       { key: 'plt', re: /platelet|plt/i },
+      { key: 'irr', re: /irradiated/i },
     ];
     const cHits = [];
     for (const c of COMP_TYPE_DEFS) {
-      const mt = new RegExp(c.re.source, 'i').exec(t);
-      if (mt) cHits.push({ key: c.key, pos: mt.index, endPos: mt.index + mt[0].length });
+      const mt = c.re.exec(tComp);
+      if (mt) cHits.push({ key: c.key, pos: mt.index });
     }
     cHits.sort((a, b) => a.pos - b.pos);
     for (let i = 0; i < cHits.length; i++) {
       const hit = cHits[i];
-      // Urgency always follows the component name in speech ("3 packed cells STAT").
-      // Start segment AT the component keyword — never look back into the previous
-      // component's territory, which would bleed its urgency word into this segment.
-      const segStart = hit.pos;
-      const segEnd   = i + 1 < cHits.length ? cHits[i + 1].pos : t.length;
-      const seg = t.slice(segStart, segEnd);
+      const segEnd = i + 1 < cHits.length ? cHits[i + 1].pos : tComp.length;
+      const seg = tComp.slice(hit.pos, segEnd);
       console.log(`  → [${hit.key}] seg: "${seg.trim()}"`);
       const compType = /\bstat\b/i.test(seg) ? 'Stat'
         : /\broutine\b/i.test(seg) ? 'Routine'
@@ -699,12 +656,14 @@ function parseWithRules(transcript, formType) {
         if (hit.key === 'fpc' && result.fpc_units !== undefined) result.fpc_type = compType;
         else if (hit.key === 'ffp' && result.ffp_units !== undefined) result.ffp_type = compType;
         else if (hit.key === 'plt' && result.plt_units !== undefined) result.plt_type = compType;
+        else if (hit.key === 'irr' && result.irr_count !== undefined) result.irr_type = compType;
       }
     }
   }
 
   // ── BLOOD UNIT NUMBERS ───────────────────────────────────────────
-  const unitNums = extractAllUnitNums(t);
+  // Transfusion: numbers in the blood bank section are handled per component below
+  const unitNums = extractAllUnitNums(isDelivery ? t : t.split(/blood\s+bank/)[0]);
   if (unitNums.length > 0) {
     if (isDelivery) result.blood_unit_numbers = unitNums.join('/');
     else unitNums.slice(0, 8).forEach((u, i) => result[`blood_unit_${i + 1}`] = u);
@@ -724,6 +683,9 @@ function parseWithRules(transcript, formType) {
       }
       if (placeWords.length) result.prev_transfusion_place = titleCase(placeWords.join(' '));
     }
+    const prev = t.match(/previous\s+date[,\s]+([a-z]+[,\s]+20\d\d)/);
+    if (prev) result.prev_date = titleCase(prev[1].replace(',', ''));
+
     if      (/no\s+reaction/i.test(t))        result.prev_transfusion_reaction = 'None';
     else if (/fever/i.test(t))                result.prev_transfusion_reaction = 'Fever';
     else if (/chill/i.test(t))                result.prev_transfusion_reaction = 'Chills';
@@ -733,14 +695,11 @@ function parseWithRules(transcript, formType) {
   }
 
   // ── STAFF ────────────────────────────────────────────────────────
-  // Physician mentioned before "life saving" (or the whole transcript if it
-  // never says "life saving") is the regular attending physician.
   m = rawGeneral.match(/(?:dr|doctor|physician)\.?[,\s]+([A-Za-z][A-Za-z\s\-\',]{1,50})/i);
   if (m && !isDelivery) {
     const n = stopAtKeyword(m[1].replace(/,\s*/g, ' ').replace(/\s+/g, ' ').trim()) || m[1].trim();
     result.physician = 'Dr. ' + titleCase(n);
   }
-  // Physician mentioned at/after "life saving" is the life-saving physician.
   if (hasLifeSaving) {
     m = rawLS.match(/(?:dr|doctor|physician)\.?[,\s]+([A-Za-z][A-Za-z\s\-\',]{1,50})/i);
     if (m) {
@@ -773,9 +732,6 @@ function parseWithRules(transcript, formType) {
   }
 
   // ── COMPONENTS ISSUED (delivery only) ────────────────────────────
-  // Mirrors the transfusion side's number+component parsing above, but
-  // fills the delivery form's structured Components Issued units
-  // (d_fpc_units, ...) instead of the old free-text "type of blood" field.
   if (isDelivery) {
     m = t.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten)[,\s]+(?:units?[,\s]+(?:of\s+)?)?(?:pack\s+cells?|packed\s+cells?|filtered|prc|fpc|pieces?|red\s+cells?)/i);
     if (m) result.d_fpc_units = WORD_NUM[m[1].toLowerCase()] || 1;
@@ -811,7 +767,7 @@ function parseWithRules(transcript, formType) {
     else if (/leakage|leak/i.test(t))                           result.leakage = 'Present';
     if      (/no\s+gas|gases?\s+none/i.test(t)) result.gases = 'None';
     else if (/\bgas(es)?\b/i.test(t))           result.gases = 'Present';
-    m = t.match(/(\d+)\s*(?:ml|milliliter|cc)/i);
+    m = t.match(/(\d+)\s*(?:ml|millilit(?:er|re)|cc)/i);
     if (m) result.volume = `${m[1]} mL`;
     m = t.match(/(\d+(?:\.\d+)?)\s*(?:degrees?|°|celsius)/i);
     if (m) result.temperature = parseFloat(m[1]);
@@ -826,15 +782,16 @@ function parseWithRules(transcript, formType) {
   if (isDelivery) {
     if (/no\s+allerg|not\s+allerg|no\s+known\s+allerg/i.test(t)) result.allergy_details = 'None';
     else {
-      m = t.match(/allerg(?:y|ies|ic)\s+(?:to\s+)?([a-z\s]+?)(?:,|$)/i);
+      m = t.match(/allerg(?:y|ies|ic)\s+(?!label)(?:to\s+)?([a-z\s]+?)(?:,|$)/i);
       if (m) result.allergy_details = titleCase(m[1].trim());
     }
   }
 
   // ── LIFE SAVING ─────────────────────────────────────────────────
-  if (/life[\s-]+sav/i.test(t)) {
+  if (hasLifeSaving && !/life[\s-]+saving(\s+case)?[,\s]+no\b|no\s+life[\s-]+saving/i.test(t)) {
     if (isDelivery) result.life_saving_d = true; else result.life_saving_t = true;
   }
+
   // ── BLOOD BANK SECTION (transfusion only) ──
   const bankIdx = tGeneral.search(/blood\s+bank/);
   if (!isDelivery && bankIdx !== -1) {
@@ -858,7 +815,8 @@ function parseWithRules(transcript, formType) {
       if (hit) result[`bank_unit_${key}`] = hit[1].replace(/\D/g, '');
     }
   }
-    // ── EXTRA DELIVERY FIELDS ──
+
+  // ── EXTRA DELIVERY FIELDS ──
   if (isDelivery) {
     const integ = tGeneral.match(/integrity[,\s]+(?:is[,\s]+)?(yes|no)\b/);
     if (integ) result.d_integrity = integ[1];
@@ -868,6 +826,11 @@ function parseWithRules(transcript, formType) {
 
     const irr = tGeneral.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})[,\s]+(?:units?[,\s]+(?:of\s+)?)?irradiated/);
     if (irr) result.d_irr_count = WORD_NUM[irr[1]] || parseInt(irr[1]);
+
+    const labels = { d_similar_names: 'similar\\s+names?', d_isolation: 'isolation',
+                     d_risk_fall: '(?:fall\\s+risk|risk\\s+to\\s+fall)', d_allergy_label: 'allergy' };
+    for (const [id, words] of Object.entries(labels))
+      if (new RegExp(words + '(?:\\s+alert)?\\s+label[,\\s]+yes').test(t)) result[id] = true;
 
     const nuIdx = tGeneral.search(/nurse\s+unit/);
     if (nuIdx !== -1) {
